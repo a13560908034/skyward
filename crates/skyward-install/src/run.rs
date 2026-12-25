@@ -669,8 +669,16 @@ fn phone(slot: Slot) -> Result<Phone> {
         }),
         _ => None,
     };
+    // The recovery's own property area holds no ro.product.device on a
+    // phone whose build.prop only names its partitions, so the installed
+    // system's own build.prop answers first: a package is checked against
+    // the phone the system on it is for.
+    let device = ["ro.product.device", "ro.product.vendor.device", "ro.product.odm.device"]
+        .into_iter()
+        .find_map(|name| props.get(name).cloned().or_else(|| prop(name)))
+        .context("no property names the phone's device")?;
     Ok(Phone {
-        device: prop("ro.product.device").context("ro.product.device is unset")?,
+        device,
         serial: prop("ro.serialno").unwrap_or_default(),
         installed,
     })
