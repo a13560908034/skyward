@@ -968,6 +968,7 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
     let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
     extract_script()?;
     shell_at_sbin()?;
+    getprop_at_sbin(slot.suffix())?;
     let kept = hold(ctx, slot)?;
     installed_boot_set()?;
     detach_once(ctx)?;
@@ -1040,6 +1041,34 @@ fn shell_at_sbin() -> Result<()> {
     let dir = link.parent().expect("the link is in a folder");
     fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
     symlink(SHELL, link).with_context(|| format!("link {SBIN_SHELL} to {SHELL}"))
+}
+
+/// Where a script finds a `getprop` that knows the slot the phone booted
+/// from, and the phone's own that answers every other property.
+const SBIN_GETPROP: &str = "/sbin/getprop";
+const OWN_GETPROP: &str = "/system/bin/getprop";
+
+/// Give scripts written for other recoveries a `getprop` that reads the
+/// slot: the recovery's property area holds no `ro.boot` properties, and a
+/// script that cannot read its slot stops before it writes anything. Every
+/// other property is the phone's own `getprop`'s to answer.
+fn getprop_at_sbin(suffix: &str) -> Result<()> {
+    if !Path::new(OWN_GETPROP).exists() {
+        return Ok(());
+    }
+    let at = Path::new(SBIN_GETPROP);
+    let dir = at.parent().expect("the program is in a folder");
+    fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
+    match fs::symlink_metadata(at) {
+        Ok(_) => fs::remove_file(at).with_context(|| format!("take away the {SBIN_GETPROP} there"))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("look at {SBIN_GETPROP}")),
+    }
+    let script = format!(
+        "#!/sbin/sh\ncase \"$1\" in\n  ro.boot.slot_suffix|ro.boot.slot) echo \"{suffix}\" ;;\n  *) exec {OWN_GETPROP} \"$@\" ;;\nesac\n"
+    );
+    fs::write(at, script).with_context(|| format!("make {SBIN_GETPROP}"))?;
+    fs::set_permissions(at, fs::Permissions::from_mode(0o755)).with_context(|| format!("make {SBIN_GETPROP} runnable"))
 }
 
 /// A line one of the install script's outputs gave.

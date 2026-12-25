@@ -316,6 +316,13 @@ mod sys {
     /// or read-only. Going read-only writes all it holds out first.
     pub fn remount_writable(target: &Path, writable: bool) -> Result<()> {
         let st = super::statvfs(target).with_context(|| format!("look at the mount on {}", target.display()))?;
+        // A mount that is writable already needs nothing done to it, and
+        // the kernel refuses to remount some a filesystem it holds so: a
+        // drive mounted read only and wanted writable is mounted again
+        // instead.
+        if writable && st.f_flag & libc::ST_RDONLY == 0 {
+            return Ok(());
+        }
         let kept = [
             (libc::ST_NOSUID, libc::MS_NOSUID),
             (libc::ST_NODEV, libc::MS_NODEV),
@@ -334,7 +341,29 @@ mod sys {
             flags |= libc::MS_RDONLY;
         }
         let what = if writable { "writable" } else { "read-only" };
-        remount(target, flags, what)
+        match remount(target, flags, what) {
+            Ok(()) => Ok(()),
+            // Some filesystems refuse to be made writable where they are
+            // mounted, a drive among them; those are mounted again.
+            Err(e) if writable => match mounted_again(target) {
+                Ok(()) => Ok(()),
+                Err(_) => Err(e),
+            },
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Mount `target` again as it is mounted, but writable: the filesystem
+    /// it holds, from the device it is on, with the options it was given.
+    fn mounted_again(target: &Path) -> Result<()> {
+        let all = mounts()?;
+        let m = all.iter().rev().find(|m| m.mount_point == target).with_context(|| format!("find the mount on {}", target.display()))?;
+        let mut options: Vec<String> = m.mount_options.iter().filter(|w| *w != "ro").cloned().collect();
+        options.push("rw".to_string());
+        let source = m.mount_source.clone();
+        let filesystem = m.fs_type.clone();
+        umount_detach(target)?;
+        mount(&source, target, &filesystem, &options)
     }
 
     /// What is visibly mounted at `path`, the last of any mounts stacked there.

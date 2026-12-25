@@ -121,19 +121,23 @@ fn present<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
     }
 }
 
-/// Show `drive` read only at `at`: the first of its partitions, or its
-/// disk, that holds a filesystem the kernel reads. Gives the partition and
-/// the filesystem shown.
+/// Show `drive` writable where it can be, read only where it cannot, at
+/// `at`: the first of its partitions, or its disk, that holds a filesystem
+/// the kernel reads. Gives the partition and the filesystem shown. A
+/// backup writes to the drive, and a mount made read only is not always
+/// one the kernel lets be made writable again.
 pub fn mount(drive: &Drive, at: &Path) -> Result<(String, &'static str)> {
     fs::create_dir_all(at).with_context(|| format!("create {}", at.display()))?;
     let mut tried = Vec::new();
     for name in drive.candidates() {
         let device = Path::new(DEV_BLOCK).join(name);
-        for (filesystem, own) in FILESYSTEMS {
-            let options: Vec<String> = ["ro", "nosuid", "nodev", "noexec", own].map(str::to_string).into();
-            match mount::mount(&device, at, filesystem, &options) {
-                Ok(()) => return Ok((name.to_string(), filesystem)),
-                Err(e) => tried.push(format!("{name} as {filesystem}: {}", e.root_cause())),
+        for access in ["rw", "ro"] {
+            for (filesystem, own) in FILESYSTEMS {
+                let options: Vec<String> = [access, "nosuid", "nodev", "noexec", own].map(str::to_string).into();
+                match mount::mount(&device, at, filesystem, &options) {
+                    Ok(()) => return Ok((name.to_string(), filesystem)),
+                    Err(e) => tried.push(format!("{name} as {filesystem}: {}", e.root_cause())),
+                }
             }
         }
     }
