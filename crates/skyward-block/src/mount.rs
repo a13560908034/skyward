@@ -358,10 +358,14 @@ mod sys {
     fn mounted_again(target: &Path) -> Result<()> {
         let all = mounts()?;
         let m = all.iter().rev().find(|m| m.mount_point == target).with_context(|| format!("find the mount on {}", target.display()))?;
-        let mut options: Vec<String> = m.mount_options.iter().filter(|w| *w != "ro").cloned().collect();
+        let Some(source) = m.mount_source.as_deref().filter(|s| s.starts_with('/')) else {
+            bail!("the mount on {} names no device", target.display());
+        };
+        let mut options = super::option_words(m.mount_options.iter().map(|(k, v)| (k.as_str(), v.as_deref())));
+        options.retain(|w| w != "ro");
         options.push("rw".to_string());
-        let source = m.mount_source.clone();
         let filesystem = m.fs_type.clone();
+        let source = PathBuf::from(source);
         umount_detach(target)?;
         mount(&source, target, &filesystem, &options)
     }

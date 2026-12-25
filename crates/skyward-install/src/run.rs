@@ -1065,7 +1065,8 @@ fn getprop_at_sbin(suffix: &str) -> Result<()> {
         Err(e) => return Err(e).with_context(|| format!("look at {SBIN_GETPROP}")),
     }
     let script = format!(
-        "#!/sbin/sh\ncase \"$1\" in\n  ro.boot.slot_suffix|ro.boot.slot) echo \"{suffix}\" ;;\n  *) exec {OWN_GETPROP} \"$@\" ;;\nesac\n"
+        "#!/sbin/sh\ncase \"$1\" in\n  ro.boot.slot_suffix|ro.boot.slot) echo \"{}\" ;;\n  *) exec {} \"$@\" ;;\nesac\n",
+        suffix, OWN_GETPROP
     );
     fs::write(at, script).with_context(|| format!("make {SBIN_GETPROP}"))?;
     fs::set_permissions(at, fs::Permissions::from_mode(0o755)).with_context(|| format!("make {SBIN_GETPROP} runnable"))
