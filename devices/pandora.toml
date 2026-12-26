@@ -17,7 +17,14 @@ sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
 # The touchscreen comes from two makers: Synaptics TouchComm and FocalTech,
 # both behind Xiaomi's touch layer. The phone's own modules.load lists both
 # drivers, and only the one whose controller is fitted finds it.
-load = ["synaptics_tcm2", "focaltech_touch"]
+#
+# The phone's secure element is NXP's, reached through the node the NFC
+# controller's driver makes: the phone's own init loads the NFC stack
+# (nxp-nci, then stm_nfc_i2c for the controller) before it starts the
+# secure element service, and a recovery runs none of init's boot actions.
+# stm_st54se_gpio then binds that node to the embedded secure element. All
+# three are in the vendor partition's modules folder.
+load = ["synaptics_tcm2", "focaltech_touch", "nxp-nci", "stm_nfc_i2c", "stm_st54se_gpio"]
 
 # As on the 17 Ultra, the controller comes back from its reset sending raw
 # frames for /odm/lib64/libtouchreport.so, which a recovery runs none of;
