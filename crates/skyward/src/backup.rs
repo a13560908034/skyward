@@ -313,6 +313,22 @@ fn partition(name: &str) -> PathBuf {
     Path::new(BY_NAME).join(name)
 }
 
+/// A partition by its base name, taken from the slot the phone runs when
+/// the phone keeps the partition to a slot and has no link for it by its
+/// base name alone, as it keeps the baseband's and its firmware: a backup
+/// names them by their base name, and the slot's copy is the one written.
+fn partition_of_slot(name: &str, slot: Slot) -> PathBuf {
+    let plain = partition(name);
+    if plain.exists() {
+        return plain;
+    }
+    let slotted = partition(&format!("{name}{}", slot.suffix()));
+    match slotted.exists() {
+        true => slotted,
+        false => plain,
+    }
+}
+
 /// Tells how far a part has come in a pass over it, at most every
 /// [`PROGRESS_EVERY`].
 struct Telling<'a> {
@@ -439,7 +455,7 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
     }
     if efs {
         for name in &t.efs {
-            let device = partition(name);
+            let device = partition_of_slot(name, slot);
             ensure!(device.exists(), "the phone has no partition {name}");
             let size = skyward_block::size_bytes(&device)?;
             plan.push((Part::Efs, name.clone(), Source::Block(device), size));
@@ -803,7 +819,7 @@ fn empty_apps_folders(storage: &Path) -> Result<()> {
 /// The partition a part of a backup goes back to.
 fn target(item: &Item, slot: Slot) -> PathBuf {
     match item.part {
-        Part::Efs => partition(&item.name),
+        Part::Efs => partition_of_slot(&item.name, slot),
         _ => partition(&format!("{}{}", item.name, slot.suffix())),
     }
 }

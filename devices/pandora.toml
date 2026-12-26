@@ -37,6 +37,26 @@ partition = "modem"
 [partitions]
 mounted = ["persist"]
 
+# What the backup takes in of the baseband and of the sensors, which every
+# Android phone keeps in partitions of its own outside the system: the
+# baseband's settings with the phone's own identity, its radio firmware,
+# the sensors' calibration and the persist partition. The baseband's are
+# kept to a slot, and the backup names them by their base name.
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist", "modem", "modemfirmware"]
+# Folders the phone's own secure world keeps in step with itself, which a
+# backup leaves out and a restore leaves as they are: an older copy written
+# back would not open.
+data_skipped = [
+    "vendor/tzstorage",
+    "vendor/qtee",
+    "vendor/mitee",
+    "vendor/goodix",
+    "vendor/fingerprint",
+    "vendor/fpdata",
+    "vendor/misc/mi_fp",
+]
+
 # Its stock recovery leaves out libsysutils and libcap, which the
 # recovery's own logd loads, as the 17 Ultra's does.
 [logd]
