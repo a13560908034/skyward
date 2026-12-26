@@ -135,7 +135,7 @@ fn main() -> Result<()> {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            skyward_config::DeviceConfig::load(&config)?;
+            let device_config = skyward_config::DeviceConfig::load(&config)?;
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool
@@ -167,6 +167,17 @@ fn main() -> Result<()> {
                 .data;
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
+            // The phone this recovery is built for names itself as its own
+            // build.prop would, on the system partition a recovery has not
+            // mounted: a script asking a phone of the 17 series which one
+            // it is reads this one, and an update package for another of
+            // the series is turned away.
+            let device = &device_config.device;
+            let identity = format!(
+                "ro.product.device={}\nro.build.product={}\nro.product.name={}\n",
+                device.codename, device.codename, device.codename
+            );
+            props.extend_from_slice(identity.as_bytes());
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = rd.encode()?;
             let bytes = img.to_bytes()?;
