@@ -68,6 +68,23 @@ fn slot_values(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Res
     Ok(buf.split_off(1))
 }
 
+/// The area a device says its coordinates span, in its own units. A phone
+/// may have two touch panels, the main screen's and the cover screen's (the
+/// 17 Pro and the 17 Pro Max both do), and the main one spans far more.
+fn extent_of(dev: &RawDevice) -> i64 {
+    let (mut x, mut y) = (0i64, 0i64);
+    if let Ok(infos) = dev.get_absinfo() {
+        for (axis, info) in infos {
+            match axis {
+                AbsoluteAxisCode::ABS_MT_POSITION_X => x = (info.maximum() - info.minimum()) as i64,
+                AbsoluteAxisCode::ABS_MT_POSITION_Y => y = (info.maximum() - info.minimum()) as i64,
+                _ => {}
+            }
+        }
+    }
+    x * y
+}
+
 /// The direct-touch panel: every finger it follows, each in a slot of its
 /// own (multitouch protocol B).
 struct Panel {
@@ -82,6 +99,11 @@ struct Panel {
 }
 
 impl Panel {
+    /// The area this panel spans, in its own units; see [`extent_of`].
+    fn extent(&self) -> i64 {
+        (self.x_range.1 - self.x_range.0) as i64 * (self.y_range.1 - self.y_range.0) as i64
+    }
+
     fn new(path: PathBuf, dev: RawDevice) -> Result<Self> {
         let mut x_range = None;
         let mut y_range = None;
@@ -169,6 +191,10 @@ pub struct Inputs {
     panel: Option<Panel>,
     buttons: Vec<(PathBuf, RawDevice)>,
     seen: HashSet<PathBuf>,
+    /// When /dev/input was last looked over by the recovery's own will, so
+    /// that a lost uevent, or a look taken while a device is still being
+    /// registered, does not leave it waiting for a touch panel all run.
+    looked: std::time::Instant,
     /// What the touchscreen is told each time its panel is taken in.
     touch_writes: Vec<Write>,
     w: f32,
@@ -196,6 +222,7 @@ impl Inputs {
             panel: None,
             buttons: Vec::new(),
             seen: HashSet::new(),
+            looked: std::time::Instant::now(),
             touch_writes,
             w: w as f32,
             h: h as f32,
@@ -207,10 +234,10 @@ impl Inputs {
         Ok(inputs)
     }
 
-    /// Take in the devices under /dev/input not seen before: the first
-    /// direct multitouch device as the panel, and every device with a
-    /// power, volume or back key as buttons. A panel taken in is told what
-    /// the device description writes to the touchscreen.
+    /// Take in the devices under /dev/input not seen before: the direct
+    /// multitouch device spanning the largest area as the panel, and every
+    /// device with a power, volume or back key as buttons. A panel taken in
+    /// is told what the device description writes to the touchscreen.
     fn scan(&mut self) -> Result<()> {
         for (path, dev) in evdev::raw_stream::enumerate() {
             if !self.seen.insert(path.clone()) {
@@ -222,17 +249,61 @@ impl Inputs {
                 .is_some_and(|a| a.contains(AbsoluteAxisCode::ABS_MT_POSITION_X) && a.contains(AbsoluteAxisCode::ABS_MT_POSITION_Y));
             let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
             eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
-            if direct && mt && self.panel.is_none() {
-                self.wakeful.add(dev.as_raw_fd())?;
-                self.panel = Some(Panel::new(path, dev)?);
-                for w in &self.touch_writes {
-                    fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
-                    skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;
+            if direct && mt {
+                // A phone may have two touch panels, the main screen's and the
+                // cover screen's, and the first direct multitouch device is
+                // not always the main one: on the 17 Pro Max the cover
+                // screen's comes first, spanning far less, and taking it
+                // leaves the main screen dead. The larger area is the main
+                // panel; a larger one that comes along later replaces the one
+                // taken, whose file closes and leaves the epoll set with it.
+                let now = extent_of(&dev);
+                let replace = match self.panel.as_ref() {
+                    None => true,
+                    Some(panel) => {
+                        let larger = now > panel.extent();
+                        if !larger {
+                            let _ = skyward_sys::kmsg(&format!(
+                                "{} reports a smaller touch area ({now}); the panel already taken stays",
+                                path.display()
+                            ));
+                        }
+                        larger
+                    }
+                };
+                if replace {
+                    if self.panel.is_some() {
+                        let _ = skyward_sys::kmsg(&format!(
+                            "a larger touch panel came along ({now}); {} is taken instead",
+                            path.display()
+                        ));
+                    }
+                    self.take_panel(path, dev)?;
                 }
             } else if keys {
                 set_nonblocking(dev.as_raw_fd()).context("make buttons non-blocking")?;
                 self.wakeful.add(dev.as_raw_fd())?;
                 self.buttons.push((path, dev));
+            }
+        }
+        Ok(())
+    }
+
+    /// Take `dev` as the touch panel, and tell it what the device
+    /// description writes to the touchscreen. A write that fails is not
+    /// fatal: the node may be gone with its module, or not be there yet, and
+    /// a recovery without a panel would still be one without a screen.
+    fn take_panel(&mut self, path: PathBuf, dev: RawDevice) -> Result<()> {
+        self.wakeful.add(dev.as_raw_fd())?;
+        self.panel = Some(Panel::new(path, dev)?);
+        for w in &self.touch_writes {
+            match fs::write(&w.path, &w.value) {
+                Ok(()) => {
+                    let _ = skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path));
+                }
+                Err(e) => {
+                    let _ = skyward_sys::kmsg(&format!("{} is not written for the touchscreen: {e}", w.path));
+                }
             }
         }
         Ok(())
@@ -269,7 +340,14 @@ impl Inputs {
 
     /// Everything the devices have queued, as touches and key presses.
     pub fn read(&mut self) -> Result<Vec<Event>> {
-        if self.changed()? {
+        let changed = self.changed()?;
+        // A uevent only says someone told the recovery the folder changed.
+        // Losing one, or looking while a device is still being registered,
+        // must not leave it without a panel for the whole run: with none
+        // taken, look the folder over once a second as well.
+        let stale = self.panel.is_none() && self.looked.elapsed() >= std::time::Duration::from_secs(1);
+        if changed || stale {
+            self.looked = std::time::Instant::now();
             self.scan()?;
         }
         let mut out = Vec::new();
